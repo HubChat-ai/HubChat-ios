@@ -7,6 +7,7 @@ public final class HubChatLauncherButton: UIControl {
     private let icon = UIImageView()
     private let label = UILabel()
     private let badge = UILabel()
+    private var badgeSide: NSLayoutConstraint?
     private var sideConstraints: (left: NSLayoutConstraint, right: NSLayoutConstraint)?
 
     public override init(frame: CGRect) {
@@ -100,9 +101,13 @@ public final class HubChatLauncherButton: UIControl {
         label.textColor = settings.onColor
         label.text = settings.launcherText
         label.isHidden = settings.launcherText == nil
-        badge.leadingAnchor.constraint(equalTo: settings.isRight ? leadingAnchor : trailingAnchor, constant: settings.isRight ? -4 : -18).isActive = true
-        sideConstraints?.left.isActive = !settings.isRight
-        sideConstraints?.right.isActive = settings.isRight
+        // Runs again whenever the settings load, so the previous constraints go first.
+        badgeSide?.isActive = false
+        badgeSide = badge.leadingAnchor.constraint(equalTo: settings.isRight ? leadingAnchor : trailingAnchor, constant: settings.isRight ? -4 : -18)
+        badgeSide?.isActive = true
+        sideConstraints?.left.isActive = false
+        sideConstraints?.right.isActive = false
+        (settings.isRight ? sideConstraints?.right : sideConstraints?.left)?.isActive = true
         if let url = settings.launcherImage { loadImage(url, small: settings.launcherText != nil) }
 
         if isHidden {

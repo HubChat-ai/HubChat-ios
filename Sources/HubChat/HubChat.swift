@@ -57,6 +57,9 @@ public final class HubChat: NSObject {
     /// Kept alive across opens so the conversation and unread events keep running.
     private(set) lazy var webView: WKWebView = makeWebView()
     private var loaded = false
+    /// True once the page listens for messages; anything sent earlier would be lost.
+    private var ready = false
+    private lazy var pageDelegate = PageDelegate(self)
     private weak var presented: UIViewController?
 
     public static func configure(widgetKey: String, baseURL: URL? = nil) {
@@ -137,7 +140,7 @@ public final class HubChat: NSObject {
     }
 
     private func sendIdentity() {
-        guard loaded else { return }
+        guard ready else { return }
         if pendingLogout {
             pendingLogout = false
             webView.evaluateJavaScript("window.postMessage({source:'hubchat-loader',type:'logout'},'*');")
@@ -149,13 +152,14 @@ public final class HubChat: NSObject {
     }
 
     private func sendScreen() {
-        guard loaded, let screen,
+        guard ready, let screen,
               let data = try? JSONSerialization.data(withJSONObject: ["source": "hubchat-loader", "type": "page"].merging(screen) { $1 }),
               let payload = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.postMessage(\(payload),'*');")
     }
 
     private func command(_ type: String) {
+        guard ready else { return }
         webView.evaluateJavaScript("window.postMessage({source:'hubchat-loader',type:'\(type)'},'*');")
     }
 
@@ -170,8 +174,23 @@ public final class HubChat: NSObject {
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.957, green: 0.965, blue: 0.98, alpha: 1)
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.navigationDelegate = pageDelegate
+        webView.uiDelegate = pageDelegate
         return webView
     }
+
+    fileprivate func pageStarted() {
+        ready = false
+    }
+
+    /// The page failed to load or iOS ended its process. An open panel reloads now, a closed one when it is opened.
+    fileprivate func pageLost(reload: Bool) {
+        ready = false
+        loaded = false
+        if reload, isOpen { load() }
+    }
+
+    fileprivate var isPageReady: Bool { ready }
 
     private func fetchSettings() {
         URLSession.shared.dataTask(with: widgetURL.appendingPathComponent("config")) { data, _, _ in
@@ -194,6 +213,7 @@ public final class HubChat: NSObject {
         switch type {
         case "close": HubChat.close()
         case "ready":
+            ready = true
             sendScreen()
             sendIdentity()
             if isOpen { command("open") }
@@ -201,6 +221,40 @@ public final class HubChat: NSObject {
         default: break
         }
         onEvent?(type, message)
+    }
+}
+
+/// Lives as long as the web view, which also runs while the panel is closed.
+private final class PageDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private weak var owner: HubChat?
+    init(_ owner: HubChat) { self.owner = owner }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        owner?.pageStarted()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        // A link that opened outside the panel also ends here, with the chat page still in place.
+        if owner?.isPageReady == false { owner?.pageLost(reload: false) }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        owner?.pageLost(reload: true)
+    }
+
+    /// Links to other hosts (Telegram, phone, mail...) open outside the panel.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = action.request.url, action.navigationType == .linkActivated || action.targetFrame == nil, url.host != owner?.widgetURL.host {
+            UIApplication.shared.open(url)
+            return decisionHandler(.cancel)
+        }
+        decisionHandler(.allow)
+    }
+
+    /// window.open / target=_blank.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { UIApplication.shared.open(url) }
+        return nil
     }
 }
 
